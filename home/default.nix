@@ -10,7 +10,12 @@
 #      and VSCodium -- and home/krew.nix adds krew through its own
 #      `home.packages`. That is why none of those appear in the list below.
 #
-{ pkgs, username, ... }:
+{
+  pkgs,
+  username,
+  isNixOS,
+  ...
+}:
 
 {
   imports = [
@@ -41,10 +46,14 @@
   # Do NOT bump this casually -- read the Home Manager release notes first.
   home.stateVersion = "26.05";
 
-  # We are on Ubuntu, not NixOS. This sets XDG_DATA_DIRS to point at the Nix
-  # profiles so GNOME finds .desktop files and icons -- without it, Spotify
-  # and friends never show up in the application menu.
-  targets.genericLinux.enable = true;
+  # Ubuntu only. This sets XDG_DATA_DIRS to point at the Nix profiles so GNOME
+  # finds .desktop files and icons -- without it, Spotify and friends never
+  # show up in the application menu. NixOS wires its profiles in itself.
+  #
+  # `isNixOS` comes from extraSpecialArgs in flake.nix, set per output: true
+  # for the Home Manager instances inside nixosConfigurations, false for the
+  # standalone homeConfigurations used on Ubuntu.
+  targets.genericLinux.enable = !isNixOS;
 
   # Makes `home-manager` itself available as a command.
   programs.home-manager.enable = true;
@@ -60,6 +69,16 @@
     # package -- see pkgs/termius/package.nix for why. unfree; the binary is
     # called `termius-app`, not `termius`.
     termius
+
+    # Just a desktop entry that opens the Outlook web app in a Chromium app
+    # window -- Microsoft ships no Linux client and nixpkgs has no package. Pulls
+    # Chromium in as a dependency; see pkgs/outlook/package.nix for why Firefox
+    # cannot do this.
+    #
+    # Next to Thunderbird (system/packages.nix) rather than replacing it: the
+    # mail accounts live in different places, and home/mimeapps.nix keeps
+    # Thunderbird as the handler for mail links.
+    outlook
 
     # Office suite, for reading and editing .docx/.xlsx/.pptx.
     #
@@ -96,6 +115,29 @@
     kargo
     kubevirt # provides `virtctl`
 
+    # Moved out of home/krew.nix. Only these three keep working *exactly* as
+    # before, because their binary name is what kubectl looks for: krew installs
+    # kubectl-explore, kubectl-tree and kubectl-view_secret, and nixpkgs ships
+    # the same names. `kubectl view-secret` still resolves, since kubectl
+    # retries a dashed subcommand with underscores.
+    #
+    # The win is that these are now part of the generation instead of being
+    # downloaded by krew on every activation.
+    kubectl-explore
+    kubectl-tree
+    kubectl-view-secret # binary: kubectl-view_secret
+
+    # Cluster inspection and reporting. All verified to be the tool meant here
+    # rather than a name collision -- `nova` in particular is Fairwinds', not
+    # OpenStack's.
+    kubespy # pulumi/kubespy, observe resources in real time
+    kubetail # johanhaleby/kubetail -- NOT krew's `tail`, which is kail
+    nova # Fairwinds, finds outdated Helm releases
+    pluto # Fairwinds, finds deprecated apiVersions
+
+    # OpenShift client. The attribute is `openshift`; the binary is `oc`.
+    openshift
+
     # --- Development ----------------------------------------------------
     gh
     php84Packages.composer # there is no top-level `composer` attribute
@@ -104,6 +146,12 @@
     # `layout_python3` in home/code.nix's .envrc: direnv's layout builds a plain
     # virtualenv from whatever python3 is in PATH, and uv operates inside it.
     uv
+
+    # mikefarah's yq, which is the one nearly everything means by `yq`.
+    # Deliberately NOT `pkgs.yq`: that is the Python wrapper around jq and
+    # provides `yq`, `tomlq` and `xq`. Both would install a binary called `yq`,
+    # so they cannot be combined.
+    yq-go
 
     # Provides `ansible-galaxy` along with `ansible`, `ansible-playbook`,
     # `ansible-vault` and the rest.

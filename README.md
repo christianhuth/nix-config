@@ -1,6 +1,199 @@
 # nix-config
 
-Nix configuration for `christianhuth` on **Ubuntu 26.04** (not NixOS).
+Nix configuration for `christianhuth`, on **NixOS** and on **Ubuntu 26.04**.
+The same `home/` and the same package list serve both; NixOS just gets the
+system parts Ubuntu leaves to apt. See [On NixOS](#on-nixos) for that side —
+most of the rest of this README was written on Ubuntu and still describes it.
+
+## On NixOS
+
+One flake output per machine, `nixosConfigurations.<hostname>`, built from:
+
+| Piece | From |
+| ------------------------------ | -------------------------------------------------------------------- |
+| `hosts/<hostname>/*.nix` | the installer's two files, copied verbatim — see `hosts/README.md` |
+| `hosts/<hostname>/users.nix` | **which users this machine has, and which features each one gets** |
+| `users/<name>.nix` | that user's system-level identity: uid, gid, group membership |
+| `home/default.nix` | the shared base every user imports |
+| `home/features/<name>.nix` | one feature, selected by name per user per machine |
+| `system/nixos.nix` | the shared system layer: what apt and the manual steps did on Ubuntu |
+| `system/packages.nix` | layer 1, now as `environment.systemPackages` |
+| `home/root.nix` | root's shell and prompt, added to every host automatically |
+
+The three dimensions are kept apart on purpose: **who** a user is (`users/`) is the
+same on every machine, **what** they get (`home/features/`) is a library, and
+**which of it applies where** (`hosts/<hostname>/users.nix`) is per machine. So
+
+```nix
+# hosts/laptop1/users.nix
+{
+  christianhuth = [ "git" "vscodium" ];
+  huthcn        = [ "bitwarden" "plex" ];
+}
+```
+
+gives the same user a different set on `laptop2` without duplicating either the
+identity or the feature modules.
+
+Note `mkHost` passes no global `username` into the Home Manager modules — it sets
+`_module.args.username` per user, so a module can never see a different user's
+name. Only the standalone Ubuntu output, which has exactly one user, passes it as
+a specialArg.
+
+### First switch on a fresh install
+
+```bash
+nix-shell -p git                     # a fresh NixOS has no git yet
+git clone -b nixos https://github.com/christianhuth/nix-config ~/code/christianhuth/nix-config
+cd ~/code/christianhuth/nix-config
+
+H=$(hostname)
+mkdir -p "hosts/$H"
+cp /etc/nixos/configuration.nix /etc/nixos/hardware-configuration.nix "hosts/$H/"
+sed -i '/programs.firefox.enable/d' "hosts/$H/configuration.nix"
+
+# Which users this machine has, and what each of them gets. The name must be a
+# user the installer declared in configuration.nix, and users/<name>.nix has to
+# exist for it -- see hosts/README.md.
+printf '{\n  christianhuth = [ ];\n}\n' > "hosts/$H/users.nix"
+
+git add "hosts/$H"                   # flakes only see files git tracks
+
+# Build first, switch second: this changes nothing on the machine and catches
+# every evaluation error, including a forgotten users.nix
+#   error: Path 'hosts/<host>/users.nix' does not exist in Git repository ...
+sudo nixos-rebuild build --flake .
+
+sudo nixos-rebuild switch --flake .
+```
+
+Three things that go wrong here if skipped. `git add` is not optional — a flake
+reads the git tree, not the working directory, so an untracked `users.nix` is
+invisible and the evaluation fails as if it were missing. The user named in
+`users.nix` has to be one the installer actually created, because `users/<name>.nix`
+only adds uid, gid and groups on top; for a user NixOS does not already know, that
+file also needs `isNormalUser = true;` or the build stops with "Exactly one of
+isSystemUser and isNormalUser must be set". And `hardware-configuration.nix` has
+to come along, because it carries `nixpkgs.hostPlatform` and `mkHost` passes no
+`system`.
+
+Home Manager runs as a systemd service per user (`home-manager-<name>.service`,
+`after = nix-daemon.socket`), not as part of `switch-to-configuration`. So a
+broken home configuration does **not** stop the system from activating — the unit
+fails and `nixos-rebuild` reports it, and the system itself is already the new
+generation. It also means `/run/current-system` already points at the new
+generation when the activation runs, which `home/wireguard.nix` relies on to find
+the matching `nmcli`.
+
+Then log out and back in, so the session picks up the rootless Docker unit and
+`DOCKER_HOST`, and so the group membership from `system/nixos.nix` applies —
+group changes only reach new sessions.
+
+### What stays manual: secrets and data
+
+Configuration is declared; keys and accumulated state are not, and cannot be.
+Everything in `/nix/store` is world-readable, so a private key there would be
+readable by every user of the machine and would travel through binary caches —
+the same reasoning `home/wireguard.nix` already spells out for the tunnel
+configs. These come over from the old machine by hand:
+
+| Carry over | Why it is not declarative |
+| ------------------------- | ------------------------------------------------------------------- |
+| `~/.gnupg` | your private GPG keys |
+| `~/.password-store` | the passwords themselves, not a product of this config |
+| `~/.ssh` | the FIDO2 key handle, plus the hand-maintained `config` |
+| `~/.wireguard/*.conf` | WireGuard private keys — then run `wireguard-nm-import` once |
+| `~/.local/share/mkcert` | the local CA's **private key** |
+| `~/.local/share/atuin` | shell history |
+| `~/.kube` | cluster credentials, which kubeswitch reads |
+| `~/.ddev` | `global_config.yaml` and `project_list.yaml`, which ddev rewrites itself |
+
+Two of those have an order that matters. Copy `~/.local/share/mkcert` **before**
+running `mkcert -install`: with an empty CAROOT, mkcert generates a *new* CA, and
+every existing `*.ddev.site` certificate stops being trusted. And run
+`wireguard-nm-import` only after the configs are in place, or it has nothing to
+import.
+
+`sops-nix` or `agenix` would move this line — the *encrypted* form could then live
+in the repository and be decrypted at activation, outside the store. Even then one
+key has to arrive by hand to break the chicken-and-egg.
+
+Starting fresh instead — new GPG key, new `pass` store, sign in again everywhere —
+is a perfectly good option. It is just a decision, not the default.
+
+### Day to day
+
+```bash
+sudo nixos-rebuild switch --flake .   # system + christianhuth + root
+nix flake update                      # re-pin inputs, then switch again
+```
+
+A broken switch is undone by picking the previous generation in the boot
+menu, or `sudo nixos-rebuild switch --rollback`.
+
+### Trying a configuration before switching
+
+```bash
+nixos-rebuild build-vm --flake .#<hostname>
+./result/bin/run-<hostname>-vm
+```
+
+Boots this exact configuration in QEMU without touching the machine. The host's
+real disks are not involved: `qemu-vm.nix` replaces `fileSystems` with a scratch
+image (`mkVMOverride`) and clears `boot.initrd.luks.devices`, so the VM does not
+stop asking for a LUKS passphrase for a device it does not have.
+
+### What replaced the Ubuntu-only steps
+
+| On Ubuntu                                                | On NixOS (`system/nixos.nix` unless noted)                                  |
+| -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `nix profile add .#system-packages`                      | `environment.systemPackages`, same list                                     |
+| separate `home-manager switch` for christianhuth and root | part of `nixos-rebuild switch` (`home-manager.nixosModules.home-manager`)  |
+| `targets.genericLinux.enable`                            | off — `isNixOS` in `home/default.nix`                                       |
+| `apt install pcscd yubikey-personalization`              | `services.pcscd.enable`, `services.udev.packages`                           |
+| rootless Docker from `docker.io` + setuptool             | `virtualisation.docker.rootless`                                            |
+| rootful Docker for containerlab                          | `virtualisation.docker.enable`                                              |
+| `groupadd clab_admins` + `usermod -aG clab_admins,docker` | `users.groups.clab_admins`, `users.users.<name>.extraGroups`               |
+| uid handed out by Ubuntu's `adduser`                     | `users.users.<name>.uid = 1000`, and `users.groups.<name>.gid` with it      |
+| flakes in `/etc/nix/nix.conf`                            | `nix.settings.experimental-features`                                        |
+| Ubuntu's `python3` for `layout_python3`                  | `pkgs.python3` in `environment.systemPackages`                              |
+| `/usr/bin/nmcli`                                        | `/run/current-system/sw/bin/nmcli` — `isNixOS` in `home/wireguard.nix`      |
+| seahorse's askpass for `sudo -A`                        | `${pkgs.seahorse}/libexec/…` — `isNixOS` in `home/containerlab.nix`         |
+| `SSH_ASKPASS` for the FIDO2 key                         | nothing: NixOS derives it, so `home/ssh.nix` sets it off NixOS only         |
+| AppArmor `userns` profiles for Electron                  | not needed: NixOS does not restrict unprivileged user namespaces            |
+
+`isNixOS` is an `extraSpecialArgs` flag set in `flake.nix`: `true` inside
+`nixosConfigurations`, `false` for the standalone `homeConfigurations`. It is
+used in exactly four places, each one an Ubuntu path with no NixOS equivalent:
+
+| Module | What it switches |
+| ----------------------- | ------------------------------------------------------------- |
+| `home/default.nix` | `targets.genericLinux.enable` |
+| `home/wireguard.nix` | which `nmcli` talks to the running NetworkManager |
+| `home/containerlab.nix` | where the graphical askpass for `sudo -A` comes from |
+| `home/ssh.nix` | whether `SSH_ASKPASS` is set at all |
+
+The last one is the odd one out, and deliberately so. NixOS derives the variable
+already — GNOME enables `programs.seahorse`, which sets
+`programs.ssh.askPassword`, which `programs/ssh.nix` exports as
+`environment.variables.SSH_ASKPASS`. Setting it from Home Manager anyway would not
+be redundant but harmful: `hm-session-vars.sh` is sourced from `~/.profile`, i.e.
+*after* `environment.variables`, so Home Manager always wins and would pin a value
+the system would otherwise keep correct.
+
+`system/nixos.nix` also joins `clab_admins` and `docker`. The second is
+root-equivalent once a rootful daemon listens — a member can ask it to bind-mount
+`/` into a privileged container — and it is there only because the VSCodium
+containerlab extension checks group membership at activation time. The file names
+the two ways out: `containerlab.runtime = "podman"`, whose gate needs
+`clab_admins` alone, or dropping the extension and driving the CLI through `sudo`,
+which needs neither.
+
+One difference worth knowing: NixOS's rootless Docker module wires the CLI up
+through `DOCKER_HOST`, which `home/ddev.nix` deliberately avoids on Ubuntu in
+favour of the setuptool's `rootless` context. NixOS creates no such context,
+and `sudo` drops the variable, so `sudo containerlab` still reaches the rootful
+daemon.
 
 ## The two layers
 
@@ -25,7 +218,11 @@ Layer 1 is deliberately built so it **moves to NixOS 1:1** later: the list in
 
 | File                    | What it defines                                                       | Applies to      |
 | ----------------------- | --------------------------------------------------------------------- | --------------- |
-| `flake.nix`             | inputs (nixpkgs, Home Manager) and both outputs                       | —               |
+| `flake.nix`             | inputs (nixpkgs, Home Manager), the NixOS hosts and the Ubuntu outputs | —              |
+| `hosts/<hostname>/`     | per machine on NixOS: the installer's files plus `users.nix`           | that machine    |
+| `users/<name>.nix`      | a user's uid, gid and group membership, the same on every machine      | that user       |
+| `home/features/`        | one module per feature, selected by name in `hosts/*/users.nix`        | whoever selects |
+| `system/nixos.nix`      | the shared NixOS system layer (see “On NixOS”)                        | all users       |
 | `system/packages.nix`   | system-wide packages, plus the Firefox pref                           | all users       |
 | `home/default.nix`      | **the per-user package list** (`home.packages`) and the imports below | `christianhuth` |
 | `home/atuin.nix`        | atuin shell history, local only                                       | `christianhuth` |
@@ -472,28 +669,92 @@ trade.
 
 ### Updating it
 
-This is the price of leaving nixpkgs: **no automatic updates.** Termius ships an
-electron-updater manifest that hands over both values needed:
+This is the price of leaving nixpkgs: **no automatic updates.** It used to be
+pleasant — an electron-updater manifest handed over both the version and a
+base64 sha512 that is already Nix's SRI format. That stopped working.
 
-```bash
-curl -s https://autoupdate.termius.com/linux/latest-linux.yml
+Measured 2026-10-17, after a build on a machine without the artifact cached
+failed with `cannot download termius-app_10.1.0_amd64.deb from any mirror`:
+
+| URL | |
+| ------------------------------------------------------------ | --- |
+| `autoupdate.termius.com/linux/termius-app_10.1.0_amd64.deb` | 404 |
+| `autoupdate.termius.com/linux/termius-app_10.1.3_amd64.deb` | 404 |
+| `autoupdate.termius.com/linux/termius-app_10.2.1_amd64.deb` | 404 |
+| `download.termius.com/linux/termius-app_10.2.1_amd64.deb` | 404 |
+| `download.termius.com/linux/Termius.deb` | 200 |
+
+Both manifests still advertise 10.1.3 while the file actually served is 10.2.1,
+so the manifest is no longer a usable source for the version *or* the hash.
+`pkgs/termius/package.nix` therefore points at the unversioned URL, and `version`
+is only a label read out of the .deb's control file.
+
+The consequence is worth stating plainly: because the URL is a moving target, the
+pinned hash stops matching on every Termius release, and an old checkout of this
+repository cannot be rebuilt from scratch once a new release is out. What a
+release looks like now:
+
+```
+hash mismatch in fixed-output derivation '/nix/store/…-Termius.deb.drv':
+  specified: sha512-OFI4…
+  got:       sha512-<new>
 ```
 
-```yaml
-version: 10.1.0
-path: termius-app_10.1.0_amd64.deb
-sha512: mABJip003+zApFtqczR0f+IcF85vLMqWzqnQeoiZEXVGtjkM1MsH+kvLYXEn09XiBAseFiyQyUW8AI/b607wQQ==
-```
-
-That `sha512` is base64-encoded, which is exactly Nix's SRI format — prefix it
-with `sha512-` and it goes straight into the derivation. So an update means:
-copy `version` and the prefixed hash into `pkgs/termius/package.nix`, then
+Copy the `got:` value into the derivation — the error hands you the answer, which
+is an improvement on the 404 it replaces. To fetch it deliberately instead of
+waiting for a failure:
 
 ```bash
+nix store prefetch-file --hash-type sha512 https://download.termius.com/linux/Termius.deb
+dpkg-deb --info "$(nix eval --raw .#termius.src)"   # the version for the label
 nix build .#termius && ./result/bin/termius-app
 ```
 
 `termius` is exposed as a flake output for that purpose.
+
+### Why not nixpkgs' termius, which *is* reproducible
+
+Worth re-reading before changing this, because the obvious objection is right:
+`pkgs.termius` fetches a **revision-pinned** snap
+(`…/WkTBXwoX81rBe3s3OTt3EiiLKBx2QhuS_<rev>.snap`), snap revisions are immutable,
+and revision 253 still resolves today. That route is reproducible, which ours is
+not. One old argument against it does *not* apply: nixpkgs runs `unsquashfs` on
+the artifact and patches it, so snapd and its confinement are not involved — that
+was the problem with Termius *as a snap*, a different thing.
+
+Two measurements decided against it anyway, on 2026-10-17:
+
+| | Version | Age |
+| ------------------ | ------- | ------------------------------------------ |
+| this derivation | 10.2.1 | released 2026-10-12 |
+| nixpkgs unstable | 9.43.1 | in nixpkgs since 2026-08-17 |
+| nixpkgs 26.05 | 9.36.2 | in nixpkgs since 2026-01-20 |
+
+The 26.05 pin is not one release behind but nine months: nixpkgs itself left
+9.36.2 on 2026-06-07, after the release branch had split. Bump history shows a
+cadence of two to five months despite the package having an `updateScript`.
+
+And overriding the version does not close the gap, because the derivation does
+not build against the current snap at all:
+
+```
+Builder called die: Cannot wrap '.../opt/termius/termius-app'
+  because it is not an executable file
+```
+
+The snap moved `opt/termius/termius-app` to `app/termius-app`; the derivation
+hardcodes the old path in its install phase and wrapper. So switching today means
+accepting 9.36.2, or carrying a patched derivation — which is the custom
+maintenance the switch was supposed to remove.
+
+Deliberate follow-up, not forgotten: fixing that path upstream would repair the
+build *and* let nixpkgs reach 10.2.1, at which point this derivation can be
+deleted in favour of `pkgs.termius` and the reproducibility problem goes away
+with it. Keeping the .deb is a decision for the migration — getting everything
+under Nix first — not a judgement that the .deb is the better source.
+
+Mirroring the 155 MB vendor .deb somewhere stable would also make it
+reproducible, but it is not ours to redistribute.
 
 ## pass and GnuPG
 
@@ -1745,13 +2006,17 @@ parts go into modules that both configurations import.
 
 ## Path to NixOS
 
-Migrating later changes surprisingly little:
+Done — see [On NixOS](#on-nixos). The plan held up:
 
-1. `home/` stays **unchanged** and gets wired in as a NixOS module
-   (`home-manager.nixosModules.home-manager`) — or stays standalone.
-2. `system/packages.nix` becomes `environment.systemPackages`.
-3. New additions are `hosts/<hostname>/` with `configuration.nix` and
-   `hardware-configuration.nix`, plus `nixosConfigurations.<hostname>` in the
-   flake.
-4. Only then do user management, systemd services, bootloader, kernel modules
-   and so on come into play — that is the actual payoff of NixOS.
+1. `home/` got wired in as a NixOS module
+   (`home-manager.nixosModules.home-manager`). Unchanged apart from the
+   `isNixOS` flag in three places where Ubuntu paths were hardcoded.
+2. `system/packages.nix` became `environment.systemPackages`. It is a plain
+   list now; the `buildEnv` for Ubuntu moved into `flake.nix`.
+3. `hosts/<hostname>/` holds `configuration.nix` and
+   `hardware-configuration.nix`, and every directory there becomes a
+   `nixosConfigurations` entry.
+4. User management, systemd services, the boot loader and so on live in the
+   host's `configuration.nix` — still the installer's version, and the natural
+   place to start moving things into `system/nixos.nix` as they turn out to be
+   shared.

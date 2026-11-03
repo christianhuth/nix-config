@@ -53,10 +53,27 @@
 #
 # If this repository ever becomes private, the host blocks can move in here as
 # `settings.<host>` entries and the Include can go.
-{ ... }:
+#
+# NixOS needs none of this askpass handling, which is why the variable below is
+# only set off NixOS rather than switched to a Nix path. NixOS derives it already:
+#
+#   programs.seahorse.enable          -- GNOME sets this (gnome.nix: "programs.
+#                                        seahorse.enable = notExcluded pkgs.seahorse")
+#     -> programs.ssh.askPassword     = "${pkgs.seahorse}/libexec/seahorse/ssh-askpass"
+#     -> environment.variables.SSH_ASKPASS  (programs/ssh.nix)
+#
+# Setting it here anyway would not be harmless: hm-session-vars.sh is sourced
+# from ~/.profile, i.e. AFTER environment.variables, so Home Manager always
+# wins. A hardcoded value would silently override whatever the system derived --
+# including the correct one, and any later change to programs.ssh.askPassword or
+# an `environment.gnome.excludePackages` that drops seahorse. The Plasma laptop
+# gets ksshaskpass that way, see home/containerlab.nix for the same pattern.
+{ lib, isNixOS, ... }:
 
 {
-  home.sessionVariables.SSH_ASKPASS = "/usr/libexec/seahorse/ssh-askpass";
+  home.sessionVariables = lib.mkIf (!isNixOS) {
+    SSH_ASKPASS = "/usr/libexec/seahorse/ssh-askpass";
+  };
 
   programs.ssh = {
     enable = true;
@@ -84,11 +101,6 @@
     includes = [ "config.proact" ];
 
     settings = {
-      # The only block with nothing sensitive in it, and the one that has to work
-      # on every machine, since pushing to this repository needs it. Note the key
-      # is the personal one, not the FIDO2 work key -- those are separate
-      # identities, and IdentitiesOnly is what stops ssh from offering the wrong
-      # one and getting rejected before it ever tries the right one.
       "github.com" = {
         HostName = "github.com";
         User = "christianhuth";
