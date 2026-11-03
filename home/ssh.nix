@@ -42,14 +42,14 @@
 # it stays beside the repository rather than in it -- the same reasoning
 # home/wireguard.nix applies to the tunnel configurations.
 #
-# The split: everything customer-specific lives in ~/.ssh/config.local, pulled in
+# The split: everything customer-specific lives in ~/.ssh/config.proact, pulled in
 # with `Include`. Home Manager puts that line in the file's *global* section,
 # ahead of every match block (programs/ssh.nix:842 vs :844), which matters
 # because ssh_config takes the FIRST match for each option -- so the local file
 # wins over anything declared here, and the blocks below act as fallbacks.
 #
 # Paths in `Include` without a leading slash are resolved relative to ~/.ssh by
-# ssh itself, hence the bare "config.local".
+# ssh itself, hence the bare "config.proact".
 #
 # If this repository ever becomes private, the host blocks can move in here as
 # `settings.<host>` entries and the Include can go.
@@ -77,9 +77,11 @@
     enableDefaultConfig = false;
 
     # The customer blocks. Not in this repository -- see the top of the file.
+    # Not a glob like "config.*" on purpose: that would also pick up a backup
+    # such as config.pre-nix and pull the superseded host list back in.
     # Home Manager emits this ahead of every match block, which is what makes the
     # local file win on overlapping options.
-    includes = [ "config.local" ];
+    includes = [ "config.proact" ];
 
     settings = {
       # The only block with nothing sensitive in it, and the one that has to work
