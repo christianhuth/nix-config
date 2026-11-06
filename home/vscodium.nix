@@ -77,6 +77,33 @@
         # VSCodium's terminal while looking correct in Ptyxis.
         "terminal.integrated.fontFamily" = "'FiraCode Nerd Font Mono', monospace";
 
+        # Off, because this machine's GPU wedges under codium and the terminal is
+        # what suffers. The kernel names the culprit, 19 times in 14 days and
+        # never any other process:
+        #
+        #   amdgpu 0000:c4:00.0: ring gfx_0.0.0 timeout, signaled seq=…, emitted seq=…
+        #   amdgpu 0000:c4:00.0:  Process codium pid … thread codium:cs0 pid …
+        #   amdgpu 0000:c4:00.0: [drm] device wedged, but recovered through reset
+        #
+        # The reset is the one-second freeze. It destroys the GL context, and the
+        # terminal draws its glyphs from a WebGL texture atlas, so every cell goes
+        # blank afterwards -- while the text is still in the buffer, which is why
+        # selecting it with the mouse brings parts of it back. Nothing else in the
+        # window keeps such an atlas, which is why only the terminal stays broken.
+        #
+        # "off" switches the terminal to the DOM renderer: no atlas, nothing to
+        # lose on a context loss. The cost is throughput on very noisy output.
+        #
+        # This treats the symptom. The resets themselves start on 2026-10-15, the
+        # day this machine moved from the snap VSCodium to the Nix one, with five
+        # weeks of journal before that showing none at all. The likely mechanism is
+        # that the Nix build dispatches through libglvnd to Ubuntu's radeonsi
+        # (LIBGL_DRIVERS_PATH is unset) while bringing its own lower layers:
+        # libdrm 2.4.133 and libgbm 26.0.3 against the system's 2.4.131 and 26.0.8.
+        # Confirming that would mean running the snap side by side; if it holds, the
+        # answer is a nixGL-style wrapper or a nixpkgs bug, not this setting.
+        "terminal.integrated.gpuAcceleration" = "off";
+
         # Claude in the right-hand secondary side bar, full height. The
         # extension's own enum is ['sidebar', 'panel'] with descriptions
         # "Sidebar (Right)" and "Panel (New Tab)"; `panel` was opening it as an
