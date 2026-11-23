@@ -40,8 +40,8 @@
   # so nothing is left to do by hand there.
   #
   # One interaction to be aware of given home/gnupg.nix: gpg-agent's scdaemon and
-  # pcscd both want the card, and they can lock each other out ("card busy"). If
-  # the OpenPGP applet is ever used from gpg, `programs.gpg.scdaemonSettings` is
-  # where that gets settled -- typically `disable-ccid = true` so scdaemon goes
-  # through pcscd instead of driving the reader itself.
+  # pcscd both want the CCID interface and lock each other out (pcscd logs
+  # LIBUSB_ERROR_BUSY, sops asks to insert the YubiKey). home/gnupg.nix settles
+  # it by not running scdaemon at all, since no GnuPG key lives on the card;
+  # that file also says what to do once one does.
 }

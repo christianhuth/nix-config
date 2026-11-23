@@ -98,5 +98,19 @@ in
     # Deliberately not enabled: enableSshSupport would make gpg-agent replace
     # ssh-agent and take over SSH key handling. That is a separate decision from
     # managing GnuPG.
+
+    # No scdaemon. Every GnuPG key here lives in the keyring, none on a card, so
+    # it has nothing to do. Running anyway, it drives the YubiKey's CCID
+    # interface itself (its built-in CCID driver) and holds on to it: pcscd then
+    # logs LIBUSB_ERROR_BUSY, and everything that goes through pcscd loses the
+    # YubiKey -- sops via age-plugin-yubikey asks to "insert YubiKey", `ykman
+    # piv` finds none. FIDO (SSH keys, WebAuthn) is a separate interface and
+    # never affected. Once a key moves onto the YubiKey's OpenPGP applet, replace
+    # this with
+    #   programs.gpg.scdaemonSettings = { disable-ccid = true; pcsc-shared = true; };
+    # so scdaemon goes through pcscd and shares the card with the rest.
+    extraConfig = ''
+      disable-scdaemon
+    '';
   };
 }
