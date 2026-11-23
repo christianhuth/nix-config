@@ -34,20 +34,23 @@
 # which is exactly the wanted behaviour. Setting it to "prefer" would pop a GUI
 # dialog even for interactive ssh in a terminal.
 #
-# ~/.ssh/config IS managed here now: its frame, and the homelab's hosts (see
-# `settings` below; all of that is public in the homelab repository anyway). The
-# customer host entries are not, and that is deliberate: this repository is
-# public, and they are a map of customer infrastructure -- jump hosts, router names per site, and the
-# internal ranges 10.46/10.49/10.50/10.55/10.201/172 as wildcard blocks. Fifteen
-# blocks, eight IPv4 addresses. Publishing that hands someone a target list, so
-# it stays beside the repository rather than in it -- the same reasoning
-# home/wireguard.nix applies to the tunnel configurations.
+# ~/.ssh/config IS managed here now, but only its frame. Host entries live in
+# files of their own, ~/.ssh/config.<name>, pulled in with `Include`:
 #
-# The split: everything customer-specific lives in local files
-# ~/.ssh/config.<name> (config.proact, ...), pulled in with `Include`. Home Manager puts that line in the file's *global* section,
-# ahead of every match block (programs/ssh.nix:842 vs :844), which matters
-# because ssh_config takes the FIRST match for each option -- so the local files
-# win over anything declared here, and the blocks below act as fallbacks.
+#   - config.homelab is written from here (below). Everything in it is public
+#     in the homelab repository anyway.
+#   - config.proact is not, and that is deliberate: this repository is public,
+#     and the file is a map of customer infrastructure -- jump hosts, router
+#     names per site, and the internal ranges 10.46/10.49/10.50/10.55/10.201/172
+#     as wildcard blocks. Fifteen blocks, eight IPv4 addresses. Publishing that
+#     hands someone a target list, so it stays beside the repository rather
+#     than in it -- the same reasoning home/wireguard.nix applies to the tunnel
+#     configurations.
+#
+# Home Manager puts the Include in the file's *global* section, ahead of every
+# match block (programs/ssh.nix:842 vs :844), which matters because ssh_config
+# takes the FIRST match for each option -- so the config.<name> files win over
+# anything declared here, and the blocks below act as fallbacks.
 #
 # Paths in `Include` without a leading slash are resolved relative to ~/.ssh by
 # ssh itself, hence the bare "config.*".
@@ -94,7 +97,9 @@
     # visible instead of silent.
     enableDefaultConfig = false;
 
-    # The customer blocks. Not in this repository -- see the top of the file. Every ~/.ssh/config.<name> counts, so a new one needs no change here.
+    # config.homelab from below and the local customer files -- see the top of
+    # the file. Every ~/.ssh/config.<name> counts, so a new one needs no change
+    # here.
     # Two rules follow from the glob:
     #   - Never keep a backup under that pattern: a config.pre-nix or
     #     config.proact.bak would pull a superseded host list back in. Name it
@@ -104,7 +109,7 @@
     #     makes every ssh call fail with "Bad owner or permissions".
     # ssh reads the matches in alphabetical order, first match per option wins.
     # Home Manager emits this ahead of every match block, which is what makes the
-    # local files win on overlapping options.
+    # config.<name> files win on overlapping options.
     includes = [ "config.*" ];
 
     settings = {
@@ -115,32 +120,33 @@
         IdentitiesOnly = true;
         AddKeysToAgent = "yes";
       };
-
-      # The homelab, lab.christianhuth.dev (repository christianhuth/homelab).
-      "busquets.lab.christianhuth.dev" = {
-        User = "huthcn";
-      };
-      "kroos.lab.christianhuth.dev" = {
-        User = "admin";
-      };
-      "xavi.lab.christianhuth.dev" = {
-        User = "admin";
-      };
-
-      # The Proxmox nodes, by name and address: root with the homelab key, a
-      # resident FIDO2 key on the YubiKey that signs without a touch (homelab
-      # repository, platforms/proxmox). accept-new because the nodes get
-      # reinstalled: a new node's host key is taken on first contact, a changed
-      # one refused -- after a reinstall, `ssh-keygen -R` its names and address.
-      # pve.lab.christianhuth.dev (all three nodes behind one name) is left out
-      # on purpose: three host keys under one name trip the host key check.
-      proxmox-nodes = {
-        header = "Host m5-0?.lab.christianhuth.dev pve-0?.lab.christianhuth.dev 192.168.60.11 192.168.60.12 192.168.60.13";
-        User = "root";
-        IdentityFile = "~/.ssh/homelab";
-        IdentitiesOnly = true;
-        StrictHostKeyChecking = "accept-new";
-      };
     };
   };
+
+  # The homelab, lab.christianhuth.dev (repository christianhuth/homelab), as
+  # ~/.ssh/config.homelab for the Include above. A link into the Nix store,
+  # owned by root and read-only, which passes ssh's permission check.
+  #
+  # The Proxmox nodes, by name and address: root with the homelab key, a
+  # resident FIDO2 key on the YubiKey that signs without a touch (homelab
+  # repository, platforms/proxmox). accept-new because the nodes get
+  # reinstalled: a new node's host key is taken on first contact, a changed one
+  # refused -- after a reinstall, `ssh-keygen -R` its names and address.
+  # pve.lab.christianhuth.dev (all three nodes behind one name) is left out on
+  # purpose: three host keys under one name trip the host key check.
+  home.file.".ssh/config.homelab".text = ''
+    # Managed by Home Manager (nix-config, home/ssh.nix).
+
+    Host busquets.lab.christianhuth.dev
+      User huthcn
+
+    Host kroos.lab.christianhuth.dev xavi.lab.christianhuth.dev
+      User admin
+
+    Host m5-0?.lab.christianhuth.dev pve-0?.lab.christianhuth.dev 192.168.60.11 192.168.60.12 192.168.60.13
+      User root
+      IdentityFile ~/.ssh/homelab
+      IdentitiesOnly yes
+      StrictHostKeyChecking accept-new
+  '';
 }
