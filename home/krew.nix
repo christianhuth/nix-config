@@ -43,21 +43,36 @@ let
     "who-can"
     "whoami"
   ];
+  # Provides the `kubectl krew` form, see home.packages below. A plain symlink
+  # rather than a wrapper: there is nothing to set up, only a name to supply, and
+  # the symlink keeps the store reference to pkgs.krew so the closure stays honest.
+  kubectlKrew = pkgs.runCommand "kubectl-krew" { } ''
+    mkdir -p $out/bin
+    ln -s ${lib.getExe pkgs.krew} $out/bin/kubectl-krew
+  '';
 in
 {
-  # krew itself; the plugins are handled below.
+  # krew itself, plus the name kubectl looks for. The plugins are handled below.
   #
-  # Note it is invoked as `krew`, NOT `kubectl krew`. Upstream's installer puts
-  # krew in ~/.krew/bin as kubectl-krew, which makes it a kubectl plugin;
-  # pkgs.krew just provides a binary called `krew`, so
+  # pkgs.krew provides only a binary called `krew`, while upstream's installer
+  # puts it in ~/.krew/bin as kubectl-krew -- and kubectl finds subcommands purely
+  # by looking for `kubectl-<name>` on PATH. Without that name, the invocation
+  # every tutorial uses fails:
   #
   #   kubectl krew uninstall tree
   #   error: unknown command "krew" for "kubectl"
   #
-  # The working form is `krew uninstall tree`. KREW_ROOT does not need setting by
-  # hand -- it defaults to ~/.krew, which is what krewRoot above resolves to --
-  # but the activation sets it explicitly so the two can never drift.
-  home.packages = [ pkgs.krew ];
+  # The symlink in kubectlKrew above restores it. One binary serves both forms;
+  # krew does not care how it was called, verified with `kubectl krew version` and
+  # `kubectl krew list` through a symlink of exactly that shape.
+  #
+  # KREW_ROOT needs no setting by hand -- it defaults to ~/.krew, which is what
+  # krewRoot above resolves to -- but the activation sets it explicitly so the two
+  # can never drift.
+  home.packages = [
+    pkgs.krew
+    kubectlKrew
+  ];
 
   # kubectl discovers its plugins purely through PATH.
   home.sessionPath = [ "${krewRoot}/bin" ];
