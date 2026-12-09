@@ -71,6 +71,21 @@ let
       # extension runs `containerlab version check` on every activation, and
       # elevating that would pop a password dialog each time VSCodium starts.
       # `__complete` is what the shell completion calls on every Tab press.
+      # A help request never needs root, wherever the flag sits -- and this one is
+      # not hypothetical. The VSCodium extension probes for optional features by
+      # running `containerlab <sub> --help`, which the case below misses because it
+      # only looks at $1. Measured: 39 sudo prompts in three days, every single one
+      # for `capture --help`, a subcommand this version does not even have
+      # ("Unknown command \"capture\" for \"containerlab\""). So the password
+      # dialog appeared for a capability probe that was always going to fail.
+      for arg in "$@"; do
+        case "$arg" in
+          --help | -h)
+            exec ${clab} "$@"
+            ;;
+        esac
+      done
+
       case "''${1-}" in
         version | completion | __complete | __completeNoDesc | generate | help | --help | -h | "")
           exec ${clab} "$@"
